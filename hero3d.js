@@ -1,11 +1,11 @@
 /* =========================================================
    AcciDent — interactive 3D hero (Three.js)
-   A dark-green matte Porsche in a concrete gallery showroom. Drag to spin.
+   A glossy oak-green Porsche (gloss-black wheels, yellow calipers) in a concrete gallery showroom. Drag to spin.
    Damage "hotspots" track the car in 3D as it rotates.
    Assets (self-hosted so the live demo works offline):
      assets/porsche911.glb "(FREE) Porsche 911 Carrera 4S" by Karol Miklas, CC-BY-SA-4.0 (re-painted)
-     assets/studio.hdr     "Studio Small 09", Poly Haven, CC0  (softbox lighting + reflections)
-   The showroom itself (concrete walls, beams, track lights, polished floor) is built in code below.
+   The showroom itself (concrete walls, beams, track lights, polished floor) is built in code below,
+   and the car's reflections are rendered from that same room, so the paint and glass mirror the gallery.
    To use a GT3 RS: put its .glb in assets/ and point CAR_URL at it. Body paint is auto-detected
    (a material named paint/body/carpaint, else the biggest non-glass one); set PAINT_MATERIAL to force a name.
    ========================================================= */
@@ -13,16 +13,15 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
-import { RGBELoader } from "three/addons/loaders/RGBELoader.js";
 
 /* ---- tweakables ---- */
 const CAR_URL = "assets/porsche911.glb";
-const HDRI_URL = "assets/studio.hdr";
 const EXPOSURE = 1.0;        // overall brightness
 const REFLECTIONS = Math.min(window.innerWidth, window.innerHeight) > 700;   // mirror-floor reflection of the car (skipped on phones for speed)
 const PLATFORM_H = 0;        // the car sits straight on the floor (no turntable)
-const PAINT = 0x173a2b;      // body colour: dark racing green
-const PAINT_ROUGHNESS = 0.8; // higher = more matte
+const PAINT = 0x2b5444;      // body colour: deep oak-green metallic
+const PAINT_FINISH = "gloss"; // "gloss" (metallic paint under clear coat) or "matte" (satin wrap)
+const CALIPERS = 0xf2c000;   // brake calipers: Porsche yellow
 const PAINT_MATERIAL = "";   // optional: exact name of the body-paint material in your .glb
 const AUTO_ROTATE_SPEED = 0.7;
 
@@ -57,7 +56,7 @@ async function main() {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   const canvas = renderer.domElement;
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "Interactive 3D model of a dark green sports car in a concrete gallery showroom. Drag to rotate it.");
+  canvas.setAttribute("aria-label", "Interactive 3D model of a glossy dark green sports car in a concrete gallery showroom. Drag to rotate it.");
   stage.appendChild(canvas);
 
   const scene = new THREE.Scene();
@@ -68,9 +67,6 @@ async function main() {
      a concrete ceiling with a pale central beam and perimeter soffits, black track lights,
      and a polished grey concrete floor that reflects the room and the car. */
   scene.background = new THREE.Color(0x2a2a2a);
-  const env = await new RGBELoader().loadAsync(HDRI_URL);       // studio softboxes → reflections on the paint and glass
-  env.mapping = THREE.EquirectangularReflectionMapping;
-  scene.environment = env; scene.environmentIntensity = 0.75;
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
   const RW = 22, RD = 22, RH = 5.4;                             // room width (x), depth (z), ceiling height
@@ -148,6 +144,9 @@ async function main() {
   beam(1.0, 0.85, RD, 0, 0);                                    // central beam running front to back over the car
   beam(1.5, 0.55, RD, -RW / 2 + 0.75, 0); beam(1.5, 0.55, RD, RW / 2 - 0.75, 0);   // perimeter soffits
   beam(RW, 0.55, 1.5, 0, -RD / 2 + 0.75); beam(RW, 0.55, 1.5, 0, RD / 2 - 0.75);
+  // thin LED lines along both lower edges of the central beam
+  const led = new THREE.MeshBasicMaterial({ color: 0xfff6ea, toneMapped: false });
+  [-0.56, 0.56].forEach((x) => { const s = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, RD - 3.2), led); s.position.set(x, RH - 0.84, 0); room.add(s); });
 
   // black track-light rails with spot cans aimed at the car
   const black = new THREE.MeshStandardMaterial({ color: 0x101010, roughness: 0.45, metalness: 0.6 });
@@ -183,8 +182,32 @@ async function main() {
     new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, alphaMap: new THREE.CanvasTexture(fc), depthWrite: false }));
   floor.rotation.x = -Math.PI / 2; floor.renderOrder = 1; scene.add(floor);
 
+  // reflections: render this gallery (with its lights turned up) into an environment map,
+  // so the paint, glass and wheels reflect the room the car is actually standing in
+  {
+    const envScene = new THREE.Scene(), envRoom = room.clone(true);
+    envScene.background = new THREE.Color(0x202020);
+    const efloor = new THREE.Mesh(floor.geometry, new THREE.MeshBasicMaterial({ map: floorTex }));
+    efloor.rotation.x = -Math.PI / 2; envRoom.add(efloor);
+    const bright = (gain) => new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff6ea).multiplyScalar(gain), side: THREE.DoubleSide });
+    const strip = (w, d, x, y, z, gain) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), bright(gain)); m.rotation.x = Math.PI / 2; m.position.set(x, y, z); envRoom.add(m); };
+    [-0.56, 0.56].forEach((x) => strip(0.22, RD - 3.2, x, RH - 0.86, 0, 9));                // beam LEDs
+    strip(0.3, RD - 3, -RW / 2 + 0.25, RH - 0.56, 0, 5); strip(0.3, RD - 3, RW / 2 - 0.25, RH - 0.56, 0, 5);   // wall-washer coves
+    strip(RW - 3, 0.3, 0, RH - 0.56, -RD / 2 + 0.25, 5); strip(RW - 3, 0.3, 0, RH - 0.56, RD / 2 - 0.25, 5);
+    const spotGeo = new THREE.SphereGeometry(0.09, 12, 8), spotMat = bright(40);
+    [-4.6, 4.6].forEach((x) => { for (let z = -7.5; z <= 7.5; z += 2.5) { const b = new THREE.Mesh(spotGeo, spotMat); b.position.set(x, RH - 0.65, z); envRoom.add(b); } });
+    envRoom.position.y = -0.9;                                  // capture from roughly door-mirror height
+    envScene.add(envRoom);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(envScene, 0.02).texture;
+    scene.environmentIntensity = 1.35;
+    pmrem.dispose();
+  }
+
   // lights on the car: a key from the ceiling and two warm-neutral accents from the front
   const key = new THREE.SpotLight(0xffffff, 120, 30, 0.75, 1, 1.6); key.position.set(0, RH - 0.5, 0.5); key.target.position.set(0, 0, 0); scene.add(key, key.target);
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
+  key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.camera.near = 1; key.shadow.camera.far = 8; key.shadow.bias = -0.0004; key.shadow.radius = 6;
   const accentL = new THREE.SpotLight(0xfff0dc, 110, 40, 0.6, 1, 1.6); accentL.position.set(7, 4, 7); accentL.target.position.set(0, 0.6, 0); scene.add(accentL, accentL.target);
   const accentR = new THREE.SpotLight(0xf4f1ec, 90, 40, 0.6, 1, 1.6); accentR.position.set(-7, 3.5, 6); accentR.target.position.set(0, 0.6, 0); scene.add(accentR, accentR.target);
 
@@ -208,16 +231,30 @@ async function main() {
     || mats.find((m) => /paint|body|carpaint|car_paint/i.test(m.name))
     || mats.filter((m) => !NOT_PAINT.test(m.name) && !m.transparent).sort((a, b) => tris.get(b) - tris.get(a))[0];
   mats.forEach((m) => {
-    if (m === paintMat) {
-      m.color.set(PAINT); m.metalness = 0.05; m.roughness = PAINT_ROUGHNESS; m.envMapIntensity = 0.9;
-      if ("clearcoat" in m) m.clearcoat = 0;                       // no glossy lacquer = matte
-    } else if (m.metalness >= 0.6 && !m.transparent) {
-      m.color.multiplyScalar(0.25); m.metalness = 0.3; m.roughness = Math.max(m.roughness, 0.65);   // no chrome: satin dark metal
-      if ("clearcoat" in m) m.clearcoat = 0;
-    }
     // Transmission forces a second full render pass (very slow with a 650k-triangle car): use plain transparency instead.
     if (m.transmission) { m.transmission = 0; m.transparent = true; }
     ["map", "normalMap", "metalnessMap", "roughnessMap"].forEach((k) => { if (m[k]) m[k].anisotropy = maxAniso; });
+  });
+  // body: metallic flake paint under a glossy clear coat (needs MeshPhysicalMaterial for the clear-coat layer)
+  const paint = new THREE.MeshPhysicalMaterial({ name: "paint", color: PAINT, metalness: 0.6, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.03 });
+  if (PAINT_FINISH === "matte") Object.assign(paint, { metalness: 0.2, roughness: 0.6, clearcoat: 0.2, clearcoatRoughness: 0.4 });
+  car.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material = Array.isArray(o.material) ? o.material.map((m) => (m === paintMat ? paint : m)) : o.material === paintMat ? paint : o.material;
+    if (!(Array.isArray(o.material) ? o.material.some((m) => m.transparent) : o.material.transparent)) o.castShadow = true;
+  });
+  // the rest, by material name in this model: real rubber and plastic (not metal), gloss-black wheels and trim, yellow calipers
+  const finish = {
+    plastic: { color: 0x040404, metalness: 0.15, roughness: 0.3 },                                        // wheel spokes, mirror bases, grille → gloss black
+    silver: { color: 0x050505, metalness: 0.3, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.05 },   // rim lips + window surrounds → gloss black
+    full_black: { color: 0x060606, metalness: 0, roughness: 0.55 },
+    rubber: { color: 0x090909, metalness: 0, roughness: 0.85 },                                           // tyres
+    "Material.001": { color: CALIPERS, metalness: 0.1, roughness: 0.35 },                                // brake calipers
+  };
+  mats.forEach((m) => {
+    const f = finish[m.name]; if (!f) return;
+    Object.entries(f).forEach(([k, v]) => { if (k === "color") m.color.set(v); else if (k in m) m[k] = v; });
+    m.needsUpdate = true;
   });
 
   // Normalise: long axis along Z, 4.5 m long, standing on the floor, centred
@@ -254,6 +291,35 @@ async function main() {
     new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false, toneMapped: false }));
   shadow.rotation.x = -Math.PI / 2; shadow.position.set(centre.x, PLATFORM_H + 0.004, centre.z); shadow.renderOrder = 2;
   scene.add(shadow);
+  // the key light's real shadow, caught by an invisible plane on the floor
+  const catcher = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.ShadowMaterial({ opacity: 0.45, depthWrite: false }));
+  catcher.rotation.x = -Math.PI / 2; catcher.position.y = 0.002; catcher.receiveShadow = true; catcher.renderOrder = 2;
+  scene.add(catcher);
+  renderer.shadowMap.needsUpdate = true;
+  // tight dark contact patches where each tyre touches the floor
+  {
+    const q = new Map(), v = new THREE.Vector3();
+    car.traverse((o) => {
+      if (!o.isMesh || ![].concat(o.material).some((m) => m.name === "rubber")) return;
+      const pos = o.geometry.attributes.position, step = Math.max(1, Math.floor(pos.count / 4000));
+      for (let i = 0; i < pos.count; i += step) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+        const k = (v.x > centre.x ? 1 : 0) + (v.z > centre.z ? 2 : 0);
+        if (!q.has(k)) q.set(k, new THREE.Box3());
+        q.get(k).expandByPoint(v);
+      }
+    });
+    const cc = document.createElement("canvas"); cc.width = cc.height = 128;
+    const cg = cc.getContext("2d"), cgr = cg.createRadialGradient(64, 64, 4, 64, 64, 64);
+    cgr.addColorStop(0, "rgba(0,0,0,.9)"); cgr.addColorStop(0.45, "rgba(0,0,0,.5)"); cgr.addColorStop(1, "rgba(0,0,0,0)");
+    cg.fillStyle = cgr; cg.fillRect(0, 0, 128, 128);
+    const cmat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cc), transparent: true, depthWrite: false, toneMapped: false });
+    q.forEach((b) => {
+      const s = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
+      const patch = new THREE.Mesh(new THREE.PlaneGeometry(s.x * 1.5, s.z * 0.75), cmat);
+      patch.rotation.x = -Math.PI / 2; patch.position.set(c.x, 0.005, c.z); patch.renderOrder = 3; scene.add(patch);
+    });
+  }
 
   /* ---------- laser scan plane that sweeps along the car ---------- */
   const scan = new THREE.Group();
