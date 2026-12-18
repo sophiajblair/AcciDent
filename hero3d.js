@@ -1,11 +1,11 @@
 /* =========================================================
    AcciDent — interactive 3D hero (Three.js)
-   A dark-green matte Porsche on a turntable in a luxury showroom. Drag to spin.
+   A dark-green matte Porsche in a concrete gallery showroom. Drag to spin.
    Damage "hotspots" track the car in 3D as it rotates.
    Assets (self-hosted so the live demo works offline):
      assets/porsche911.glb "(FREE) Porsche 911 Carrera 4S" by Karol Miklas, CC-BY-SA-4.0 (re-painted)
      assets/studio.hdr     "Studio Small 09", Poly Haven, CC0  (softbox lighting + reflections)
-   The showroom itself (walls, light strips, glossy floor, turntable) is built in code below.
+   The showroom itself (concrete walls, beams, track lights, polished floor) is built in code below.
    To use a GT3 RS: put its .glb in assets/ and point CAR_URL at it. Body paint is auto-detected
    (a material named paint/body/carpaint, else the biggest non-glass one); set PAINT_MATERIAL to force a name.
    ========================================================= */
@@ -20,7 +20,7 @@ const CAR_URL = "assets/porsche911.glb";
 const HDRI_URL = "assets/studio.hdr";
 const EXPOSURE = 1.0;        // overall brightness
 const REFLECTIONS = Math.min(window.innerWidth, window.innerHeight) > 700;   // mirror-floor reflection of the car (skipped on phones for speed)
-const PLATFORM_H = 0.07, PLATFORM_R = 3.5;   // turntable
+const PLATFORM_H = 0;        // the car sits straight on the floor (no turntable)
 const PAINT = 0x173a2b;      // body colour: dark racing green
 const PAINT_ROUGHNESS = 0.8; // higher = more matte
 const PAINT_MATERIAL = "";   // optional: exact name of the body-paint material in your .glb
@@ -57,60 +57,136 @@ async function main() {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   const canvas = renderer.domElement;
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "Interactive 3D model of a dark green sports car in a luxury showroom. Drag to rotate it.");
+  canvas.setAttribute("aria-label", "Interactive 3D model of a dark green sports car in a concrete gallery showroom. Drag to rotate it.");
   stage.appendChild(canvas);
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 200);
 
-  /* ---------- luxury showroom (all procedural) ---------- */
-  const BG = 0x07080a;
-  scene.background = new THREE.Color(BG);
-  scene.fog = new THREE.Fog(BG, 15, 38);
+  /* ---------- concrete gallery showroom (all procedural) ----------
+     Board-formed concrete walls washed with light from a cove at the top and a reveal at the floor,
+     a concrete ceiling with a pale central beam and perimeter soffits, black track lights,
+     and a polished grey concrete floor that reflects the room and the car. */
+  scene.background = new THREE.Color(0x2a2a2a);
   const env = await new RGBELoader().loadAsync(HDRI_URL);       // studio softboxes → reflections on the paint and glass
   env.mapping = THREE.EquirectangularReflectionMapping;
   scene.environment = env; scene.environmentIntensity = 0.75;
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
-  const glow = (c) => new THREE.MeshBasicMaterial({ color: c, toneMapped: false });
-  const WARM = 0xfff0dc, CYAN = 0x00e5ff;
+  const RW = 22, RD = 22, RH = 5.4;                             // room width (x), depth (z), ceiling height
   const room = new THREE.Group(); scene.add(room);
-  // round hall: dark satin walls with vertical fins and glowing light strips
-  const wall = new THREE.Mesh(new THREE.CylinderGeometry(18, 18, 10, 96, 1, true),
-    new THREE.MeshStandardMaterial({ color: 0x15181d, roughness: 0.5, metalness: 0.5, side: THREE.BackSide }));
-  wall.position.set(0, 5, 0); room.add(wall);
-  const finMat = new THREE.MeshStandardMaterial({ color: 0x0a0c0f, roughness: 0.35, metalness: 0.8 }), finGeo = new THREE.BoxGeometry(0.55, 9.4, 0.4);
-  for (let i = 0; i < 40; i++) {
-    const a = (i / 40) * Math.PI * 2, fin = new THREE.Mesh(finGeo, finMat);
-    fin.position.set(Math.sin(a) * 17.6, 4.8, Math.cos(a) * 17.6); fin.lookAt(0, 4.8, 0); room.add(fin);
+
+  // seeded random so the concrete looks the same on every load
+  const rng = (seed) => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  // paints a concrete texture: cloudy tone, board-form bands and seams, tie holes, rain streaks, grain, baked light
+  function concrete(w, h, { base, seed, rows = 0, cols = 0, ties = false, streaks = 0, blotch = 0.1, grain = 16, light = () => 1, seamsU = [] }) {
+    const r = rng(seed), c = document.createElement("canvas"); c.width = w; c.height = h;
+    const g = c.getContext("2d");
+    g.fillStyle = `rgb(${base})`; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 320; i++) {
+      const x = r() * w, y = r() * h, rad = (0.02 + r() * 0.16) * w, col = r() < 0.55 ? "45,42,38" : "225,221,214", a = blotch * r();
+      const gr = g.createRadialGradient(x, y, 0, x, y, rad);
+      gr.addColorStop(0, `rgba(${col},${a})`); gr.addColorStop(1, `rgba(${col},0)`);
+      g.fillStyle = gr; g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+    }
+    for (let i = 0; i < rows; i++) { g.fillStyle = r() < 0.5 ? `rgba(0,0,0,${0.03 + r() * 0.05})` : `rgba(255,255,255,${0.02 + r() * 0.04})`; g.fillRect(0, (i * h) / rows, w, h / rows); }
+    for (let i = 0; i < streaks; i++) {
+      const x = r() * w, y0 = rows ? (Math.floor(r() * rows) * h) / rows : r() * h, len = (0.05 + r() * 0.5) * h, sw = 2 + r() * 14;
+      const gr = g.createLinearGradient(0, y0, 0, y0 + len);
+      gr.addColorStop(0, `rgba(35,32,28,${0.04 + r() * 0.1})`); gr.addColorStop(1, "rgba(35,32,28,0)");
+      g.fillStyle = gr; g.fillRect(x, y0, sw, len);
+    }
+    const line = (x0, y0, x1, y1, col, lw) => { g.strokeStyle = col; g.lineWidth = lw; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
+    for (let i = 1; i < rows; i++) { const y = (i * h) / rows; line(0, y, w, y, "rgba(28,26,23,.32)", 1.4); line(0, y + 2, w, y + 2, "rgba(255,255,255,.07)", 1); }
+    for (let i = 1; i < cols; i++) { const x = (i * w) / cols; line(x, 0, x, h, "rgba(28,26,23,.3)", 1.2); }
+    seamsU.forEach((u) => line(u * w, 0, u * w, h, "rgba(20,20,20,.6)", 2));
+    if (ties) for (let i = 0; i < rows; i++) for (let j = 0; j < cols * 5; j++) {
+      if (r() < 0.7) continue;
+      g.fillStyle = `rgba(22,20,18,${0.12 + r() * 0.2})`; g.beginPath();
+      g.arc(((j + 0.5) * w) / (cols * 5) + (r() - 0.5) * 6, ((i + 0.5) * h) / rows + (r() - 0.5) * 4, 1.4 + r() * 1.4, 0, 7); g.fill();
+    }
+    const img = g.getImageData(0, 0, w, h), d = img.data;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const k = (y * w + x) * 4, n = (r() - 0.5) * grain, L = light(x / w, y / h);
+      d[k] = (d[k] + n) * L; d[k + 1] = (d[k + 1] + n) * L; d[k + 2] = (d[k + 2] + n) * L;   // Uint8Clamped clamps for us
+    }
+    g.putImageData(img, 0, 0);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = maxAniso;
+    return t;
   }
-  [1.0, 3.4, 5.8].forEach((y, k) => {
-    for (let j = 0; j < 20; j++) {                              // broken ring of light = architectural strip lighting
-      const seg = new THREE.Mesh(new THREE.CylinderGeometry(17.45, 17.45, 0.07, 8, 1, true, (j / 20) * Math.PI * 2, (Math.PI * 2 / 20) * 0.78), glow(k === 1 ? CYAN : WARM));
-      seg.position.y = y; seg.material.side = THREE.BackSide; room.add(seg);
+  const edgeOf = (u) => Math.abs(u - 0.5) * 2;                    // 0 in the middle → 1 at the sides
+
+  // walls: bright cove wash at the top, a glow grazing up from the floor, darker towards the corners
+  const wallTex = concrete(2048, 512, {
+    base: "138,134,127", seed: 7, rows: 5, cols: 2, ties: true, streaks: 260, blotch: 0.13,
+    light: (u, v) => (0.8 + 0.55 * Math.exp(-v / 0.06) + 0.6 * Math.exp(-(1 - v) / 0.2)) * (1 - 0.32 * edgeOf(u) ** 2.5),
+  });
+  const wallMat = new THREE.MeshBasicMaterial({ map: wallTex });
+  [[0, -RD / 2, 0], [0, RD / 2, Math.PI], [-RW / 2, 0, Math.PI / 2], [RW / 2, 0, -Math.PI / 2]].forEach(([x, z, ry]) => {
+    const w = new THREE.Mesh(new THREE.PlaneGeometry(ry % Math.PI ? RD : RW, RH), wallMat);
+    w.position.set(x, RH / 2, z); w.rotation.y = ry; room.add(w);
+    // dark reveal where the wall meets the floor
+    const reveal = new THREE.Mesh(new THREE.PlaneGeometry(ry % Math.PI ? RD : RW, 0.05), new THREE.MeshBasicMaterial({ color: 0x0b0b0b }));
+    reveal.position.set(x * 0.998, 0.025, z * 0.998); reveal.rotation.y = ry; room.add(reveal);
+  });
+
+  // ceiling: darker board-formed slab, lifted a little by the cove light near the walls
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(RW, RD), new THREE.MeshBasicMaterial({
+    map: concrete(1024, 1024, { base: "78,76,72", seed: 21, rows: 6, cols: 3, ties: true, streaks: 60, blotch: 0.12,
+      light: (u, v) => 0.75 + 0.6 * Math.max(edgeOf(u), edgeOf(v)) ** 6 }),
+  }));
+  ceil.rotation.x = Math.PI / 2; ceil.position.y = RH; room.add(ceil);
+
+  // beams: pale undersides, sides fading from shadow at the top to lit at the bottom
+  const gc = document.createElement("canvas"); gc.width = 4; gc.height = 128;
+  const gg = gc.getContext("2d"), ggr = gg.createLinearGradient(0, 0, 0, 128);
+  ggr.addColorStop(0, "#56544f"); ggr.addColorStop(1, "#c9c6c0"); gg.fillStyle = ggr; gg.fillRect(0, 0, 4, 128);
+  const sideTex = new THREE.CanvasTexture(gc); sideTex.colorSpace = THREE.SRGBColorSpace;
+  const side = new THREE.MeshBasicMaterial({ map: sideTex }), under = new THREE.MeshBasicMaterial({ color: 0xd9d6d0 }), top = new THREE.MeshBasicMaterial({ color: 0x3a3936 });
+  const beamMats = [side, side, top, under, side, side];       // box faces: +x −x +y −y +z −z
+  const beam = (w, h, d, x, z) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), beamMats); b.position.set(x, RH - h / 2, z); room.add(b); };
+  beam(1.0, 0.85, RD, 0, 0);                                    // central beam running front to back over the car
+  beam(1.5, 0.55, RD, -RW / 2 + 0.75, 0); beam(1.5, 0.55, RD, RW / 2 - 0.75, 0);   // perimeter soffits
+  beam(RW, 0.55, 1.5, 0, -RD / 2 + 0.75); beam(RW, 0.55, 1.5, 0, RD / 2 - 0.75);
+
+  // black track-light rails with spot cans aimed at the car
+  const black = new THREE.MeshStandardMaterial({ color: 0x101010, roughness: 0.45, metalness: 0.6 });
+  const lens = new THREE.MeshBasicMaterial({ color: 0xfff4e2, toneMapped: false });
+  const canGeo = new THREE.CylinderGeometry(0.075, 0.085, 0.3, 20), lensGeo = new THREE.CircleGeometry(0.06, 20);
+  const aim = new THREE.Vector3(0, 0.5, 0);
+  [-4.6, 4.6].forEach((x) => {
+    const railY = RH - 0.45;
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, RD - 4), black); rail.position.set(x, railY, 0); room.add(rail);
+    [-7, 0, 7].forEach((z) => { const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.45, 6), black); rod.position.set(x, RH - 0.225, z); room.add(rod); });
+    for (let z = -7.5; z <= 7.5; z += 2.5) {
+      const can = new THREE.Object3D(); can.position.set(x, railY - 0.2, z); can.lookAt(aim);
+      const body = new THREE.Mesh(canGeo, black); body.rotation.x = Math.PI / 2;
+      const glass = new THREE.Mesh(lensGeo, lens); glass.position.z = 0.151;
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.2, 6), black); stem.position.set(x, railY - 0.1, z);
+      can.add(body, glass); room.add(can, stem);
     }
   });
-  // ceiling with two ring lights above the car
-  const ceil = new THREE.Mesh(new THREE.CircleGeometry(18, 64), new THREE.MeshStandardMaterial({ color: 0x0c0e11, roughness: 0.7 }));
-  ceil.rotation.x = Math.PI / 2; ceil.position.y = 10; room.add(ceil);
-  [[3.8, 7.2], [6.8, 7.8]].forEach(([r, y]) => { const t = new THREE.Mesh(new THREE.TorusGeometry(r, 0.07, 12, 160), glow(WARM)); t.rotation.x = Math.PI / 2; t.position.y = y; room.add(t); });
-  // turntable
-  const plat = new THREE.Mesh(new THREE.CylinderGeometry(PLATFORM_R, PLATFORM_R + 0.06, PLATFORM_H, 128),
-    new THREE.MeshStandardMaterial({ color: 0x0d0e11, metalness: 0.9, roughness: 0.22 }));
-  plat.position.y = PLATFORM_H / 2; room.add(plat);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(PLATFORM_R + 0.02, 0.022, 8, 192), glow(CYAN));
-  rim.rotation.x = Math.PI / 2; rim.position.y = PLATFORM_H + 0.002; room.add(rim);
-  // polished black floor: a translucent dark sheet over a mirrored copy of the car (added once the car exists)
-  const fc = document.createElement("canvas"); fc.width = fc.height = 512;
-  const fg = fc.getContext("2d"), fgrad = fg.createRadialGradient(256, 256, 0, 256, 256, 256);
-  fgrad.addColorStop(0, "#6a6a6a"); fgrad.addColorStop(0.3, "#9a9a9a"); fgrad.addColorStop(0.7, "#eaeaea"); fgrad.addColorStop(1, "#ffffff");
-  fg.fillStyle = fgrad; fg.fillRect(0, 0, 512, 512);
-  const floor = new THREE.Mesh(new THREE.CircleGeometry(18, 96),
-    new THREE.MeshBasicMaterial({ color: 0x040506, transparent: true, alphaMap: new THREE.CanvasTexture(fc), depthWrite: false, fog: false }));
-  floor.rotation.x = -Math.PI / 2; floor.renderOrder = 1; room.add(floor);
-  // lights: one key from above, two accents from the front
-  const key = new THREE.SpotLight(0xffffff, 260, 40, 0.5, 1, 1.6); key.position.set(0, 9, 0.5); key.target.position.set(0, 0, 0); scene.add(key, key.target);
-  const accentL = new THREE.SpotLight(0xffe2c2, 110, 40, 0.6, 1, 1.6); accentL.position.set(7, 4, 7); accentL.target.position.set(0, 0.6, 0); scene.add(accentL, accentL.target);
-  const accentR = new THREE.SpotLight(0xbfd8ff, 90, 40, 0.6, 1, 1.6); accentR.position.set(-7, 3.5, 6); accentR.target.position.set(0, 0.6, 0); scene.add(accentR, accentR.target);
+
+  // the room again upside down under the floor = its reflection in the polished concrete
+  const roomMirror = room.clone(true); roomMirror.scale.y = -1; scene.add(roomMirror);
+
+  // polished grey concrete floor with a centre seam and control joints; partly see-through so reflections show
+  const floorTex = concrete(1024, 1024, { base: "104,103,100", seed: 3, blotch: 0.09, grain: 10, seamsU: [0.5],
+    light: (u, v) => 0.82 + 0.45 * Math.max(edgeOf(u), edgeOf(v)) ** 5 });
+  { const g = floorTex.image.getContext("2d"); g.strokeStyle = "rgba(20,20,20,.35)"; g.lineWidth = 1.5;
+    [0.22, 0.78].forEach((t) => { g.beginPath(); g.moveTo(0, t * 1024); g.lineTo(1024, t * 1024); g.stroke(); g.beginPath(); g.moveTo(t * 1024, 0); g.lineTo(t * 1024, 1024); g.stroke(); }); }
+  const fc = document.createElement("canvas"); fc.width = fc.height = 256;
+  const fg = fc.getContext("2d"), fgrad = fg.createRadialGradient(128, 128, 0, 128, 128, 181);
+  fgrad.addColorStop(0, "#9a9a9a"); fgrad.addColorStop(0.35, "#c4c4c4"); fgrad.addColorStop(1, "#d8d8d8");   // most reflective under the car
+  fg.fillStyle = fgrad; fg.fillRect(0, 0, 256, 256);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(RW, RD),
+    new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, alphaMap: new THREE.CanvasTexture(fc), depthWrite: false }));
+  floor.rotation.x = -Math.PI / 2; floor.renderOrder = 1; scene.add(floor);
+
+  // lights on the car: a key from the ceiling and two warm-neutral accents from the front
+  const key = new THREE.SpotLight(0xffffff, 120, 30, 0.75, 1, 1.6); key.position.set(0, RH - 0.5, 0.5); key.target.position.set(0, 0, 0); scene.add(key, key.target);
+  const accentL = new THREE.SpotLight(0xfff0dc, 110, 40, 0.6, 1, 1.6); accentL.position.set(7, 4, 7); accentL.target.position.set(0, 0.6, 0); scene.add(accentL, accentL.target);
+  const accentR = new THREE.SpotLight(0xf4f1ec, 90, 40, 0.6, 1, 1.6); accentR.position.set(-7, 3.5, 6); accentR.target.position.set(0, 0.6, 0); scene.add(accentR, accentR.target);
 
   /* ---------- car ---------- */
   const draco = new DRACOLoader();
@@ -131,7 +207,6 @@ async function main() {
   const paintMat = mats.find((m) => PAINT_MATERIAL && m.name === PAINT_MATERIAL)
     || mats.find((m) => /paint|body|carpaint|car_paint/i.test(m.name))
     || mats.filter((m) => !NOT_PAINT.test(m.name) && !m.transparent).sort((a, b) => tris.get(b) - tris.get(a))[0];
-  const maxAniso = renderer.capabilities.getMaxAnisotropy();
   mats.forEach((m) => {
     if (m === paintMat) {
       m.color.set(PAINT); m.metalness = 0.05; m.roughness = PAINT_ROUGHNESS; m.envMapIntensity = 0.9;
