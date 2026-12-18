@@ -6,8 +6,8 @@
      assets/porsche911.glb "(FREE) Porsche 911 Carrera 4S" by Karol Miklas, CC-BY-SA-4.0 (re-painted)
    The showroom itself (concrete walls, beams, track lights, polished floor) is built in code below,
    and the car's reflections are rendered from that same room, so the paint and glass mirror the gallery.
-   To use a GT3 RS: put its .glb in assets/ and point CAR_URL at it. Body paint is auto-detected
-   (a material named paint/body/carpaint, else the biggest non-glass one); set PAINT_MATERIAL to force a name.
+   More cars: add them to CARS below; a switcher under the headline flips between them. Body paint is
+   auto-detected (a material named paint/body/carpaint, else the biggest non-glass one).
    ========================================================= */
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -15,14 +15,22 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 
 /* ---- tweakables ---- */
-const CAR_URL = "assets/porsche911.glb";
+// The cars you can flip between. The first one loads straight away; the others load when picked,
+// and only appear in the switcher if their .glb is actually in assets/.
+//   length: real length in metres (the model is scaled to it)   front: 1 or -1 to force which end is the nose (0 = detect)
+//   plate: custom number-plate text (blank = keep the model's own plate)   paintMaterial: force the body-paint material by name
+const CARS = [
+  { id: "911", label: "911", url: "assets/porsche911.glb", length: 4.5, style: "porsche", alt: "glossy dark green Porsche 911 in a concrete gallery showroom" },
+  { id: "defender", label: "Defender", url: "assets/defender.glb", length: 5.02, style: "defender", plate: "DEMIRSMELLS", front: 0,
+    alt: "white Land Rover Defender with the number plate DEMIRSMELLS in a concrete gallery showroom" },
+];
 const EXPOSURE = 1.0;        // overall brightness
 const REFLECTIONS = Math.min(window.innerWidth, window.innerHeight) > 700;   // mirror-floor reflection of the car (skipped on phones for speed)
 const PLATFORM_H = 0;        // the car sits straight on the floor (no turntable)
 const PAINT = 0x2b5444;      // body colour: deep oak-green metallic
 const PAINT_FINISH = "gloss"; // "gloss" (metallic paint under clear coat) or "matte" (satin wrap)
 const CALIPERS = 0xf2c000;   // brake calipers: Porsche yellow
-const PAINT_MATERIAL = "";   // optional: exact name of the body-paint material in your .glb
+const DEFENDER_PAINT = 0xe6eae4; // Defender body: Fuji white
 const AUTO_ROTATE_SPEED = 0.7;
 
 const stage = document.getElementById("heroStage");
@@ -211,131 +219,181 @@ async function main() {
   const accentL = new THREE.SpotLight(0xfff0dc, 110, 40, 0.6, 1, 1.6); accentL.position.set(7, 4, 7); accentL.target.position.set(0, 0.6, 0); scene.add(accentL, accentL.target);
   const accentR = new THREE.SpotLight(0xf4f1ec, 90, 40, 0.6, 1, 1.6); accentR.position.set(-7, 3.5, 6); accentR.target.position.set(0, 0.6, 0); scene.add(accentR, accentR.target);
 
-  /* ---------- car ---------- */
+  /* ---------- cars ---------- */
   const draco = new DRACOLoader();
   draco.setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.6/");
   const loader = new GLTFLoader(); loader.setDRACOLoader(draco);
-  const gltf = await loader.loadAsync(CAR_URL);
-  const car = gltf.scene;
+  const meshMats = (o) => [].concat(o.material);
 
-  // ---- find the body-paint material, then make the whole car matte ----
-  const tris = new Map();
-  car.traverse((o) => {
-    if (!o.isMesh) return;
-    const n = (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
-    (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => tris.set(m, (tris.get(m) || 0) + n));
-  });
-  const NOT_PAINT = /glass|window|windshield|light|lamp|tyre|tire|rubber|brake|interior|seat|carbon|black|plastic|licen|plate|logo|badge|mirror|grill|exhaust/i;
-  const mats = [...tris.keys()];
-  const paintMat = mats.find((m) => PAINT_MATERIAL && m.name === PAINT_MATERIAL)
-    || mats.find((m) => /paint|body|carpaint|car_paint/i.test(m.name))
-    || mats.filter((m) => !NOT_PAINT.test(m.name) && !m.transparent).sort((a, b) => tris.get(b) - tris.get(a))[0];
-  mats.forEach((m) => {
-    // Transmission forces a second full render pass (very slow with a 650k-triangle car): use plain transparency instead.
-    if (m.transmission) { m.transmission = 0; m.transparent = true; }
-    ["map", "normalMap", "metalnessMap", "roughnessMap"].forEach((k) => { if (m[k]) m[k].anisotropy = maxAniso; });
-  });
-  // body: metallic flake paint under a glossy clear coat (needs MeshPhysicalMaterial for the clear-coat layer)
-  const paint = new THREE.MeshPhysicalMaterial({ name: "paint", color: PAINT, metalness: 0.6, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.03 });
-  if (PAINT_FINISH === "matte") Object.assign(paint, { metalness: 0.2, roughness: 0.6, clearcoat: 0.2, clearcoatRoughness: 0.4 });
-  car.traverse((o) => {
-    if (!o.isMesh) return;
-    o.material = Array.isArray(o.material) ? o.material.map((m) => (m === paintMat ? paint : m)) : o.material === paintMat ? paint : o.material;
-    if (!(Array.isArray(o.material) ? o.material.some((m) => m.transparent) : o.material.transparent)) o.castShadow = true;
-  });
-  // the rest, by material name in this model: real rubber and plastic (not metal), gloss-black wheels and trim, yellow calipers
-  const finish = {
-    plastic: { color: 0x040404, metalness: 0.15, roughness: 0.3 },                                        // wheel spokes, mirror bases, grille → gloss black
-    silver: { color: 0x050505, metalness: 0.3, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.05 },   // rim lips + window surrounds → gloss black
-    full_black: { color: 0x060606, metalness: 0, roughness: 0.55 },
-    rubber: { color: 0x090909, metalness: 0, roughness: 0.85 },                                           // tyres
-    "Material.001": { color: CALIPERS, metalness: 0.1, roughness: 0.35 },                                // brake calipers
+  // Per-car paint jobs. Each gets the car's materials and its detected body-paint material.
+  const STYLES = {
+    // oak-green metallic, gloss-black wheels and trim, yellow calipers (material names are this model's own)
+    porsche({ car, mats, paintMat }) {
+      const paint = new THREE.MeshPhysicalMaterial({ name: "paint", color: PAINT, metalness: 0.6, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.03 });
+      if (PAINT_FINISH === "matte") Object.assign(paint, { metalness: 0.2, roughness: 0.6, clearcoat: 0.2, clearcoatRoughness: 0.4 });
+      swapMaterial(car, paintMat, paint);
+      tune(mats, {
+        plastic: { color: 0x040404, metalness: 0.15, roughness: 0.3 },                                        // wheel spokes, mirror bases, grille → gloss black
+        silver: { color: 0x050505, metalness: 0.3, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.05 },   // rim lips + window surrounds → gloss black
+        full_black: { color: 0x060606, metalness: 0, roughness: 0.55 },
+        rubber: { color: 0x090909, metalness: 0, roughness: 0.85 },                                           // tyres
+        "Material.001": { color: CALIPERS, metalness: 0.1, roughness: 0.35 },                                // brake calipers
+      });
+    },
+    // pale Fuji-white paint under clear coat, gloss-black roof if the model has one, real rubber tyres
+    defender({ car, mats, paintMat }) {
+      swapMaterial(car, paintMat, new THREE.MeshPhysicalMaterial({ name: "paint", color: DEFENDER_PAINT, metalness: 0.05, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.04 }));
+      mats.forEach((m) => {
+        if (/roof/i.test(m.name) && !m.transparent) Object.assign(m, { metalness: 0.2, roughness: 0.25 }), m.color.set(0x0a0a0a);
+        if (/rubber|tyre|tire/i.test(m.name)) Object.assign(m, { metalness: 0, roughness: 0.85 }), m.color.set(0x0b0b0b);
+      });
+    },
   };
-  mats.forEach((m) => {
-    const f = finish[m.name]; if (!f) return;
-    Object.entries(f).forEach(([k, v]) => { if (k === "color") m.color.set(v); else if (k in m) m[k] = v; });
-    m.needsUpdate = true;
-  });
-
-  // Normalise: long axis along Z, 4.5 m long, standing on the floor, centred
-  let box = new THREE.Box3().setFromObject(car), sz = box.getSize(new THREE.Vector3());
-  if (sz.x > sz.z) { car.rotation.y = Math.PI / 2; car.updateMatrixWorld(true); box.setFromObject(car); sz = box.getSize(new THREE.Vector3()); }
-  car.scale.multiplyScalar(4.5 / sz.z); car.updateMatrixWorld(true);
-  box.setFromObject(car);
-  const c0 = box.getCenter(new THREE.Vector3());
-  car.position.set(car.position.x - c0.x, car.position.y - box.min.y + PLATFORM_H, car.position.z - c0.z);
-  car.updateMatrixWorld(true);
-  scene.add(car);
-  box.setFromObject(car);
-  const size = box.getSize(new THREE.Vector3()), centre = box.getCenter(new THREE.Vector3());
-  const L = size.z, W = size.x, H = size.y;
-
-  if (REFLECTIONS) {                                   // mirror image under the glossy floor (shares geometry, so cheap on memory)
-    const mirror = car.clone(true);
-    mirror.scale.y *= -1; mirror.position.y = -car.position.y;
-    scene.add(mirror);
+  function swapMaterial(car, from, to) {
+    car.traverse((o) => { if (o.isMesh) o.material = Array.isArray(o.material) ? o.material.map((m) => (m === from ? to : m)) : o.material === from ? to : o.material; });
+  }
+  function tune(mats, table) {
+    mats.forEach((m) => {
+      const f = table[m.name]; if (!f) return;
+      Object.entries(f).forEach(([k, v]) => { if (k === "color") m.color.set(v); else if (k in m) m[k] = v; });
+      m.needsUpdate = true;
+    });
   }
 
-  // Which end is the front? The windscreen sits nearer the nose than the rear window.
-  const centreOf = (n) => { const o = car.getObjectByName(n); return o ? new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3()) : null; };
-  const ws = centreOf("windshield"), wr = centreOf("window_rear");
-  const front = ws && wr ? Math.sign(ws.z - wr.z) || 1 : 1;
-  const left = front;                       // facing +z, the car's left is +x (and vice-versa)
+  // A UK-style number plate (white at the front, yellow at the back, blue UK band), drawn on a canvas.
+  function plateMaterial(text, rear) {
+    const c = document.createElement("canvas"); c.width = 1240; c.height = 260;
+    const g = c.getContext("2d");
+    g.fillStyle = rear ? "#f5c518" : "#f3f3ee"; g.beginPath(); g.roundRect(0, 0, 1240, 260, 22); g.fill();
+    g.fillStyle = "#1f4e9e"; g.beginPath(); g.roundRect(0, 0, 120, 260, [22, 0, 0, 22]); g.fill();
+    g.fillStyle = "#fff"; g.font = "700 54px Arial, sans-serif"; g.textAlign = "center"; g.fillText("UK", 60, 220);
+    g.fillStyle = "#121212"; g.font = '700 200px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; g.textBaseline = "middle";
+    const room = 1240 - 120 - 70, w = g.measureText(text).width;
+    g.save(); g.translate(120 + (1240 - 120) / 2, 136); g.scale(Math.min(1, room / w), 1); g.fillText(text, 0, 0); g.restore();
+    g.strokeStyle = "rgba(0,0,0,.35)"; g.lineWidth = 4; g.beginPath(); g.roundRect(2, 2, 1236, 256, 20); g.stroke();
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = maxAniso;
+    return new THREE.MeshStandardMaterial({ map: t, roughness: 0.35, metalness: 0 });
+  }
+  // Put plates on the front and back: over the model's own plates if it has them, else wherever a ray hits the bumper.
+  function addPlates(car, text, d) {
+    const plates = new THREE.Group(), ray = new THREE.Raycaster(), PW = 0.62, PH = 0.13;
+    const own = []; car.traverse((o) => { if (o.isMesh && (/licen|plate|number/i.test(o.name) || meshMats(o).some((m) => /licen|plate|number/i.test(m.name)))) own.push(o); });
+    [d.front, -d.front].forEach((s) => {
+      const mine = own.filter((o) => { const z = new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3()).z - d.centre.z; return z * s > d.L * 0.3; });
+      const pos = new THREE.Vector3();
+      if (mine.length) {
+        const b = new THREE.Box3(); mine.forEach((o) => { b.union(new THREE.Box3().setFromObject(o)); o.visible = false; });
+        b.getCenter(pos); pos.z = s > 0 ? b.max.z + 0.004 : b.min.z - 0.004;
+      } else {
+        ray.set(new THREE.Vector3(d.centre.x, d.H * (s === d.front ? 0.27 : 0.4), d.centre.z + s * d.L), new THREE.Vector3(0, 0, -s));
+        const hit = ray.intersectObject(car, true)[0];
+        if (!hit) return;
+        pos.copy(hit.point); pos.z += s * 0.012;
+      }
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), plateMaterial(text, s !== d.front));
+      plate.position.copy(pos); if (s < 0) plate.rotation.y = Math.PI; plate.castShadow = true;
+      plates.add(plate);
+    });
+    return plates;
+  }
 
-  // soft contact shadow under the car
-  const sc = document.createElement("canvas"); sc.width = sc.height = 256;
-  const g = sc.getContext("2d"), grad = g.createRadialGradient(128, 128, 10, 128, 128, 128);
-  grad.addColorStop(0, "rgba(0,0,0,.95)"); grad.addColorStop(.5, "rgba(0,0,0,.55)"); grad.addColorStop(1, "rgba(0,0,0,0)");
-  g.fillStyle = grad; g.fillRect(0, 0, 256, 256);
-  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.5, L * 1.1),
-    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false, toneMapped: false }));
-  shadow.rotation.x = -Math.PI / 2; shadow.position.set(centre.x, PLATFORM_H + 0.004, centre.z); shadow.renderOrder = 2;
-  scene.add(shadow);
-  // the key light's real shadow, caught by an invisible plane on the floor
-  const catcher = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.ShadowMaterial({ opacity: 0.45, depthWrite: false }));
-  catcher.rotation.x = -Math.PI / 2; catcher.position.y = 0.002; catcher.receiveShadow = true; catcher.renderOrder = 2;
-  scene.add(catcher);
-  renderer.shadowMap.needsUpdate = true;
-  // tight dark contact patches where each tyre touches the floor
-  {
+  // soft contact shadow + tyre contact patches (shared textures)
+  const blob = (inner, mid) => {
+    const c = document.createElement("canvas"); c.width = c.height = 128;
+    const g = c.getContext("2d"), gr = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+    gr.addColorStop(0, `rgba(0,0,0,${inner})`); gr.addColorStop(0.5, `rgba(0,0,0,${mid})`); gr.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+    return new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, toneMapped: false });
+  };
+  const softMat = blob(0.95, 0.55), tyreMat = blob(0.9, 0.5);
+
+  // Load a car, restyle it, size it, and build everything that goes with it.
+  async function buildCar(def) {
+    const car = (await loader.loadAsync(def.url)).scene;
+    const tris = new Map();
+    car.traverse((o) => {
+      if (!o.isMesh) return;
+      const n = (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
+      meshMats(o).forEach((m) => tris.set(m, (tris.get(m) || 0) + n));
+    });
+    const NOT_PAINT = /glass|window|windshield|light|lamp|tyre|tire|rubber|brake|interior|seat|carbon|black|plastic|licen|plate|logo|badge|mirror|grill|exhaust|chrome|wheel|rim/i;
+    const mats = [...tris.keys()];
+    const paintMat = mats.find((m) => def.paintMaterial && m.name === def.paintMaterial)
+      || mats.find((m) => /paint|body|carpaint|car_paint/i.test(m.name) && !m.transparent)
+      || mats.filter((m) => !NOT_PAINT.test(m.name) && !m.transparent).sort((a, b) => tris.get(b) - tris.get(a))[0];
+    mats.forEach((m) => {
+      // Transmission forces a second full render pass (very slow on a detailed car): use plain transparency instead.
+      if (m.transmission) { m.transmission = 0; m.transparent = true; }
+      ["map", "normalMap", "metalnessMap", "roughnessMap"].forEach((k) => { if (m[k]) m[k].anisotropy = maxAniso; });
+    });
+    STYLES[def.style]?.({ car, mats, paintMat });
+    car.traverse((o) => { if (o.isMesh && !meshMats(o).some((m) => m.transparent)) o.castShadow = true; });
+
+    // Normalise: long axis along Z, real-world length, standing on the floor, centred
+    let box = new THREE.Box3().setFromObject(car), sz = box.getSize(new THREE.Vector3());
+    if (sz.x > sz.z) { car.rotation.y = Math.PI / 2; car.updateMatrixWorld(true); box.setFromObject(car); sz = box.getSize(new THREE.Vector3()); }
+    car.scale.multiplyScalar(def.length / sz.z); car.updateMatrixWorld(true);
+    box.setFromObject(car);
+    const c0 = box.getCenter(new THREE.Vector3());
+    car.position.set(car.position.x - c0.x, car.position.y - box.min.y + PLATFORM_H, car.position.z - c0.z);
+    car.updateMatrixWorld(true);
+    box.setFromObject(car);
+    const size = box.getSize(new THREE.Vector3());
+    const d = { centre: box.getCenter(new THREE.Vector3()), L: size.z, W: size.x, H: size.y, front: def.front || 1 };
+    if (!def.front) {   // which end is the front? The windscreen sits nearer the nose than the rear window.
+      const centreOf = (n) => { const o = car.getObjectByName(n); return o ? new THREE.Box3().setFromObject(o).getCenter(new THREE.Vector3()) : null; };
+      const ws = centreOf("windshield"), wr = centreOf("window_rear");
+      if (ws && wr) d.front = Math.sign(ws.z - wr.z) || 1;
+    }
+    d.left = d.front;                         // facing +z, the car's left is +x (and vice-versa)
+
+    const rig = new THREE.Group(); rig.add(car);
+    if (def.plate) rig.add(addPlates(car, def.plate, d));
+    const mirror = REFLECTIONS ? rig.clone(true) : null;   // mirror image under the glossy floor (shares geometry, so cheap on memory)
+    if (mirror) { mirror.scale.y = -1; mirror.traverse((o) => { o.castShadow = false; }); }
+
+    const extras = new THREE.Group();
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(d.W * 1.5, d.L * 1.1), softMat);
+    shadow.rotation.x = -Math.PI / 2; shadow.position.set(d.centre.x, PLATFORM_H + 0.004, d.centre.z); shadow.renderOrder = 2;
+    extras.add(shadow);
+    // tight dark contact patches where each tyre touches the floor
     const q = new Map(), v = new THREE.Vector3();
     car.traverse((o) => {
-      if (!o.isMesh || ![].concat(o.material).some((m) => m.name === "rubber")) return;
+      if (!o.isMesh || !meshMats(o).some((m) => /rubber|tyre|tire/i.test(m.name))) return;
       const pos = o.geometry.attributes.position, step = Math.max(1, Math.floor(pos.count / 4000));
       for (let i = 0; i < pos.count; i += step) {
         v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
-        const k = (v.x > centre.x ? 1 : 0) + (v.z > centre.z ? 2 : 0);
+        const k = (v.x > d.centre.x ? 1 : 0) + (v.z > d.centre.z ? 2 : 0);
         if (!q.has(k)) q.set(k, new THREE.Box3());
         q.get(k).expandByPoint(v);
       }
     });
-    const cc = document.createElement("canvas"); cc.width = cc.height = 128;
-    const cg = cc.getContext("2d"), cgr = cg.createRadialGradient(64, 64, 4, 64, 64, 64);
-    cgr.addColorStop(0, "rgba(0,0,0,.9)"); cgr.addColorStop(0.45, "rgba(0,0,0,.5)"); cgr.addColorStop(1, "rgba(0,0,0,0)");
-    cg.fillStyle = cgr; cg.fillRect(0, 0, 128, 128);
-    const cmat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cc), transparent: true, depthWrite: false, toneMapped: false });
     q.forEach((b) => {
       const s = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
-      const patch = new THREE.Mesh(new THREE.PlaneGeometry(s.x * 1.5, s.z * 0.75), cmat);
-      patch.rotation.x = -Math.PI / 2; patch.position.set(c.x, 0.005, c.z); patch.renderOrder = 3; scene.add(patch);
+      const patch = new THREE.Mesh(new THREE.PlaneGeometry(s.x * 1.5, s.z * 0.75), tyreMat);
+      patch.rotation.x = -Math.PI / 2; patch.position.set(c.x, 0.005, c.z); patch.renderOrder = 3; extras.add(patch);
     });
+    return { def, rig, mirror, extras, d };
   }
 
-  /* ---------- laser scan plane that sweeps along the car ---------- */
+  // the key light's real shadow, caught by an invisible plane on the floor
+  const catcher = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.ShadowMaterial({ opacity: 0.45, depthWrite: false }));
+  catcher.rotation.x = -Math.PI / 2; catcher.position.y = 0.002; catcher.receiveShadow = true; catcher.renderOrder = 2;
+  scene.add(catcher);
+
+  /* ---------- laser scan plane that sweeps along the car (unit-sized, scaled to each car) ---------- */
   const scan = new THREE.Group();
-  const sw = W * 1.35, sh = H * 1.5;
-  const plane = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh),
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
     new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
   const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(-sw / 2, -sh / 2, 0), new THREE.Vector3(sw / 2, -sh / 2, 0), new THREE.Vector3(sw / 2, sh / 2, 0), new THREE.Vector3(-sw / 2, sh / 2, 0)]),
+    new THREE.Vector3(-0.5, -0.5, 0), new THREE.Vector3(0.5, -0.5, 0), new THREE.Vector3(0.5, 0.5, 0), new THREE.Vector3(-0.5, 0.5, 0)]),
     new THREE.LineBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.9 }));
-  scan.add(plane, edge); scan.position.set(centre.x, H * 0.5, centre.z); scan.visible = false;
+  scan.add(plane, edge); scan.visible = false;
   scene.add(scan);
 
   /* ---------- controls ---------- */
-  const target = new THREE.Vector3(centre.x, H * 0.95, centre.z);  // aim above the car so it sits low in frame (headline room)
+  const target = new THREE.Vector3();
   const controls = new OrbitControls(camera, canvas);
-  controls.target.copy(target);
   controls.enableDamping = true; controls.dampingFactor = 0.06;
   controls.enablePan = false; controls.enableZoom = true;
   controls.zoomSpeed = 0.6;
@@ -343,6 +401,9 @@ async function main() {
   controls.autoRotate = !reduce; controls.autoRotateSpeed = AUTO_ROTATE_SPEED;
   canvas.style.touchAction = "pan-y";                              // phones: vertical swipe still scrolls the page
   controls.enabled = false;
+
+  // the car on show and its dimensions (everything below reads these)
+  let current = null, centre = new THREE.Vector3(), L = 4.5, W = 1.8, H = 1.3, front = 1, left = 1;
 
   // Home camera: front three-quarter view, a bit further away on narrow screens
   const home = new THREE.Vector3();
@@ -353,36 +414,87 @@ async function main() {
     camera.aspect = w / h;
     camera.fov = camera.aspect < 0.8 ? 52 : camera.aspect < 1.2 ? 40 : 32;
     camera.updateProjectionMatrix();
-    controls.minDistance = L * 0.85; controls.maxDistance = L * 2.4;
-    const dist = L * (camera.aspect < 0.8 ? 1.9 : camera.aspect < 1.2 ? 1.55 : 1.22);
+    const S = Math.max(L, H * 2.6);                                 // frame tall cars (SUVs) by height too
+    controls.minDistance = S * 0.85; controls.maxDistance = S * 2.4;
+    const dist = S * (camera.aspect < 0.8 ? 1.9 : camera.aspect < 1.2 ? 1.55 : 1.22);
     home.set(centre.x + dist * 0.62 * left, H * 1.05, centre.z + dist * 0.78 * front);
     home.sub(target).setLength(dist).add(target);
   }
-  layout();
   new ResizeObserver(layout).observe(stage);
 
   /* ---------- damage hotspots (HTML chips pinned to 3D points) ---------- */
   const spots = [
-    { kind: "warn", text: "Scratch · 94%", p: new THREE.Vector3(centre.x + left * W * 0.5, H * 0.46, centre.z + front * L * 0.06), n: new THREE.Vector3(left, 0, 0) },
-    { kind: "bad", text: "Dent · 91%", p: new THREE.Vector3(centre.x - left * W * 0.47, H * 0.5, centre.z + front * L * 0.3), n: new THREE.Vector3(-left, 0, 0) },
-    { kind: "ok", text: "No damage · 98%", p: new THREE.Vector3(centre.x, H * 0.62, centre.z + front * L * 0.27), n: new THREE.Vector3(0, 1, 0) },
+    { kind: "warn", text: "Scratch · 94%", at: () => [centre.x + left * W * 0.5, H * 0.46 * (H > 1.6 ? 0.85 : 1), centre.z + front * L * 0.06], n: () => [left, 0, 0] },
+    { kind: "bad", text: "Dent · 91%", at: () => [centre.x - left * W * 0.47, H * 0.5 * (H > 1.6 ? 0.85 : 1), centre.z + front * L * 0.3], n: () => [-left, 0, 0] },
+    { kind: "ok", text: "No damage · 98%", at: () => [centre.x, H > 1.6 ? H * 0.58 : H * 0.62, centre.z + front * L * 0.3], n: () => [0, 1, 0] },
   ].map((s) => {
     const el = document.createElement("div");
     el.className = "hotspot"; el.dataset.kind = s.kind;
     el.innerHTML = `<i></i><span>${s.text}</span>`;
     hotspotsEl.appendChild(el);
-    return { ...s, el, v: new THREE.Vector3(), d: new THREE.Vector3() };
+    return { ...s, el, p: new THREE.Vector3(), nv: new THREE.Vector3(), v: new THREE.Vector3(), d: new THREE.Vector3() };
   });
   function updateSpots(show) {
     const w = stage.clientWidth, h = stage.clientHeight;
     spots.forEach((s) => {
       s.v.copy(s.p).project(camera);
       s.d.copy(camera.position).sub(s.p).normalize();
-      const facing = s.n.dot(s.d);                              // >0 when that side of the car faces the camera
+      const facing = s.nv.dot(s.d);                             // >0 when that side of the car faces the camera
       const a = show ? THREE.MathUtils.smoothstep(facing, 0.08, 0.4) * (s.v.z < 1 ? 1 : 0) : 0;
       s.el.style.opacity = a.toFixed(2);
       s.el.style.transform = `translate(${((s.v.x * 0.5 + 0.5) * w).toFixed(1)}px,${((-s.v.y * 0.5 + 0.5) * h).toFixed(1)}px)`;
     });
+  }
+
+  // Put a built car on show: swap the meshes, then re-fit the camera, hotspots, scan and shadow to it.
+  function showCar(entry) {
+    if (current) scene.remove(current.rig, current.extras, ...(current.mirror ? [current.mirror] : []));
+    scene.add(entry.rig, entry.extras, ...(entry.mirror ? [entry.mirror] : []));
+    const oldTarget = target.clone(), oldDist = camera.position.distanceTo(controls.target), oldS = Math.max(L, H * 2.6);
+    current = entry; ({ centre, L, W, H, front, left } = entry.d);
+    target.set(centre.x, H * (H > 1.6 ? 0.82 : 0.95), centre.z);   // aim above the car so it sits low in frame (headline room)
+    controls.target.copy(target);
+    spots.forEach((s) => { s.p.set(...s.at()); s.nv.set(...s.n()); });
+    scan.scale.set(W * 1.35, H * 1.5, 1); scan.position.set(centre.x, H * 0.5, centre.z);
+    layout();
+    if (introDone) {                                               // keep the viewing angle, scale the distance to the new car
+      const off = camera.position.clone().sub(oldTarget).setLength(oldDist * Math.max(L, H * 2.6) / oldS);
+      camera.position.copy(target).add(off); controls.update();
+    }
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  /* ---------- car switcher (only shows cars whose model file is actually there) ---------- */
+  const built = new Map();
+  const getCar = (def) => { if (!built.has(def.id)) built.set(def.id, buildCar(def).catch((e) => { built.delete(def.id); throw e; })); return built.get(def.id); };
+  const switchEl = document.getElementById("carSwitch");
+  async function pick(def, btn) {
+    if (current?.def === def) return;
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = "Loading…";
+    try {
+      const entry = await getCar(def);
+      canvas.style.transition = "opacity .25s"; canvas.style.opacity = "0";
+      await new Promise((r) => setTimeout(r, 260));
+      showCar(entry);
+      switchEl.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b === btn)));
+      canvas.style.opacity = "1";
+      canvas.setAttribute("aria-label", `Interactive 3D model of a ${def.alt}. Drag to rotate it.`);
+    } catch (e) { console.error("[hero3d] could not load", def.url, e); }
+    btn.disabled = false; btn.textContent = label;
+  }
+  async function buildSwitcher() {
+    if (!switchEl) return;
+    const ok = await Promise.all(CARS.map((c, i) => i === 0 || c === current.def ? true : fetch(c.url, { method: "HEAD" }).then((r) => r.ok, () => false)));
+    const avail = CARS.filter((c, i) => ok[i]);
+    if (avail.length < 2) return;
+    avail.forEach((def) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String(def === current.def)); b.textContent = def.label;
+      b.addEventListener("click", () => pick(def, b));
+      switchEl.appendChild(b);
+    });
+    switchEl.hidden = false;
   }
 
   /* ---------- interaction ---------- */
@@ -405,11 +517,16 @@ async function main() {
   document.getElementById("spinLeft")?.addEventListener("click", () => nudge(35));
   document.getElementById("spinRight")?.addEventListener("click", () => nudge(-35));
 
-  /* ---------- render loop (paused when the hero is off-screen) ---------- */
+  /* ---------- first car, then the render loop (paused when the hero is off-screen) ---------- */
+  let introDone = false;
+  // ?car=defender in the address opens on that car (falls back to the first if its model can't load)
+  const asked = CARS.find((c) => c.id === new URLSearchParams(location.search).get("car"));
+  showCar(await (asked ? getCar(asked).catch(() => getCar(CARS[0])) : getCar(CARS[0])));
+  buildSwitcher();
   const t0 = performance.now(), INTRO = reduce ? 1 : 3200;
   const startPos = new THREE.Vector3();
   { const off = home.clone().sub(target).applyAxisAngle(new THREE.Vector3(0, 1, 0), -1.5); off.multiplyScalar(1.5); off.y += H * 0.5; startPos.copy(target).add(off); }
-  let raf = 0, visible = true, introDone = false;
+  let raf = 0, visible = true;
   const ease = (t) => 1 - Math.pow(1 - t, 4);
 
   function frame(now) {

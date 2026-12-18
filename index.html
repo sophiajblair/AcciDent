@@ -63,7 +63,7 @@
 <!-- ============ HOME ============ -->
 <section class="view active" id="view-home" aria-label="Home">
   <div class="hero" id="hero">
-    <!-- Interactive 3D car in a luxury showroom (hero3d.js). Drag to spin. -->
+    <!-- Interactive 3D car in a concrete gallery showroom (hero3d.js). Drag to spin; #carSwitch flips between cars. -->
     <div class="hero-stage" id="heroStage"></div>
     <div class="hotspots" id="hotspots" aria-hidden="true"></div>
     <div class="hero-shade" aria-hidden="true"></div>
@@ -73,6 +73,7 @@
       <span>Drag to spin the car</span>
       <button type="button" id="spinRight" aria-label="Rotate car right">›</button>
     </div>
+    <div class="car-switch" id="carSwitch" role="radiogroup" aria-label="Choose a car" hidden></div>
 
     <div class="hero-content">
       <h1 class="hero-title">

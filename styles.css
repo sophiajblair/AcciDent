@@ -130,6 +130,13 @@ kbd{font-family:var(--font-b);font-size:.75rem;padding:1px 6px;border:1px solid 
 .spin-hint button{width:34px;height:34px;border-radius:50%;border:0;background:#fff;color:#0A0B0F;font-size:1.3rem;line-height:1;cursor:pointer;transition:transform .2s}
 .spin-hint button:hover{transform:scale(1.1)}
 .spin-hint button:active{transform:scale(.9)}
+.car-switch{position:absolute;left:50%;bottom:88px;translate:-50% 0;z-index:3;display:inline-flex;gap:4px;padding:4px;border-radius:99px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.3);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);font-size:.85rem;font-weight:600;animation:fadeUp 1s ease 2s both}
+.car-switch[hidden]{display:none}
+.car-switch button{min-width:92px;padding:8px 16px;border:0;border-radius:99px;background:transparent;color:#fff;font:inherit;cursor:pointer;transition:background .25s,color .25s}
+.car-switch button:hover{background:rgba(255,255,255,.16)}
+.car-switch button[aria-checked=true]{background:#fff;color:#0A0B0F}
+.car-switch button:disabled{cursor:progress;opacity:.75}
+.car-switch button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .credits{width:100%;font-size:.75rem;color:var(--muted)}
 
 /* stats */
