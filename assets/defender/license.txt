@@ -1,0 +1,11 @@
+Model Information:
+* title:	Defender
+* source:	https://sketchfab.com/3d-models/defender-9bb18f6fc0b84fb3accaab898533c4b2
+* author:	Parth (https://sketchfab.com/khatriparth)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Defender" (https://sketchfab.com/3d-models/defender-9bb18f6fc0b84fb3accaab898533c4b2) by Parth (https://sketchfab.com/khatriparth) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

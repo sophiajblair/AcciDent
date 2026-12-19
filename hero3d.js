@@ -4,6 +4,7 @@
    Damage "hotspots" track the car in 3D as it rotates.
    Assets (self-hosted so the live demo works offline):
      assets/porsche911.glb "(FREE) Porsche 911 Carrera 4S" by Karol Miklas, CC-BY-SA-4.0 (re-painted)
+     assets/defender/      "Defender" by Parth (sketchfab.com/khatriparth), CC-BY-4.0 (re-painted, re-materialed)
    The showroom itself (concrete walls, beams, track lights, polished floor) is built in code below,
    and the car's reflections are rendered from that same room, so the paint and glass mirror the gallery.
    More cars: add them to CARS below; a switcher under the headline flips between them. Body paint is
@@ -21,7 +22,7 @@ import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 //   plate: custom number-plate text (blank = keep the model's own plate)   paintMaterial: force the body-paint material by name
 const CARS = [
   { id: "911", label: "911", url: "assets/porsche911.glb", length: 4.5, style: "porsche", alt: "glossy dark green Porsche 911 in a concrete gallery showroom" },
-  { id: "defender", label: "Defender", url: "assets/defender.glb", length: 5.02, style: "defender", plate: "DEMIRSMELLS", front: 0,
+  { id: "defender", label: "Defender", url: "assets/defender/scene.gltf", length: 5.02, style: "defender", plate: "DEMIRSMELLS", front: 0, paintMaterial: "main_car_color",
     alt: "white Land Rover Defender with the number plate DEMIRSMELLS in a concrete gallery showroom" },
 ];
 const EXPOSURE = 1.0;        // overall brightness
@@ -243,19 +244,83 @@ async function main() {
     // pale Fuji-white paint under clear coat, gloss-black roof if the model has one, real rubber tyres
     defender({ car, mats, paintMat }) {
       swapMaterial(car, paintMat, new THREE.MeshPhysicalMaterial({ name: "paint", color: DEFENDER_PAINT, metalness: 0.05, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.04 }));
-      mats.forEach((m) => {
-        if (/roof/i.test(m.name) && !m.transparent) Object.assign(m, { metalness: 0.2, roughness: 0.25 }), m.color.set(0x0a0a0a);
-        if (/rubber|tyre|tire/i.test(m.name)) Object.assign(m, { metalness: 0, roughness: 0.85 }), m.color.set(0x0b0b0b);
+      mats.forEach((m) => { if (m.name === "design" && m.map) { m.map = null; m.needsUpdate = true; } });   // rims: drop the flat 1-px texture
+      tune(mats, {                                                                                          // material names are this model's own
+        main_black_color: { color: 0x0a0a0a, metalness: 0.1, roughness: 0.35 },                            // roof, cladding, trim → gloss black
+        main_tyre: { color: 0x0b0b0b, metalness: 0, roughness: 0.88 },
+        design: { color: 0xb9bbbe, metalness: 1, roughness: 0.28 },                                        // silver alloy wheels
+        sot_brake: { color: 0x5a5a5a, metalness: 0.8, roughness: 0.45 },                                   // brake discs
+        "glass.001": { color: 0x0b1013, metalness: 0, roughness: 0.04, transparent: true, opacity: 0.62, depthWrite: false },   // tinted glass
+        MAIN_LIGHT: { color: 0x161616, metalness: 0.2, roughness: 0.5 },                                   // interior, sills, headlamp housings
+        red_light: { color: 0x7a0000, metalness: 0, roughness: 0.15, emissive: 0x2a0000 },                 // tail lamps
+        MATERIAL: { color: 0x9a9da0, metalness: 1, roughness: 0.15 },                                      // brightwork
+      });
+    },
+  };
+  // Steps that need the car at its final size and position (world space: floor at y=0, nose towards d.front on z).
+  const AFTER = {
+    // This model puts the bonnet, roof, pillars, bumpers and arches all in one "main_black_color" mesh.
+    // Split its triangles by position so it reads like the real car: white bonnet and upper body,
+    // black roof and pillars (contrast roof), black wheel-arch cladding and lower bumpers.
+    defender({ car, d }) {
+      const black = []; let paint = null; const wheels = [];
+      car.traverse((o) => {
+        if (!o.isMesh) return;
+        const m = o.material;
+        if (m.name === "paint") paint = m;
+        if (m.name === "main_black_color") black.push(o);
+        if (/tyre|tire|rubber/i.test(m.name)) { const b = new THREE.Box3().setFromObject(o); wheels.push({ c: b.getCenter(new THREE.Vector3()), r: b.getSize(new THREE.Vector3()).y / 2 }); }
+      });
+      if (!paint) return;
+      const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+      const isWhite = (p) => {
+        const y = p.y / d.H, fromNose = d.L / 2 - (p.z - d.centre.z) * d.front;
+        if (wheels.some((w) => Math.hypot(p.y - w.c.y, p.z - w.c.z) < w.r * 1.42)) return false;   // arch cladding
+        if (y < 0.2) return false;                                                                  // lower bumpers, sills
+        if (fromNose < 1.5) return y < 0.66;                                                       // bonnet + front end
+        return y < 0.6;                                                                             // below the window line
+      };
+      black.forEach((o) => {
+        const g = o.geometry, pos = g.attributes.position;
+        if (!g.index) g.setIndex([...Array(pos.count).keys()]);
+        const idx = g.index.array, white = [], dark = [], nt = idx.length / 3;
+        // group triangles into panels (triangles that share vertices), so each panel gets one colour: clean edges
+        const parent = new Int32Array(pos.count).map((_, i) => i);
+        const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+        for (let t = 0; t < idx.length; t += 3) { const r = find(idx[t]); parent[find(idx[t + 1])] = r; parent[find(idx[t + 2])] = find(r); }
+        const panels = new Map();
+        for (let t = 0; t < nt; t++) {
+          const r = find(idx[t * 3]);
+          a.fromBufferAttribute(pos, idx[t * 3]); b.fromBufferAttribute(pos, idx[t * 3 + 1]); c.fromBufferAttribute(pos, idx[t * 3 + 2]);
+          a.add(b).add(c).divideScalar(3).applyMatrix4(o.matrixWorld);
+          if (!panels.has(r)) panels.set(r, { tris: [], sum: new THREE.Vector3(), white: 0 });
+          const pn = panels.get(r); pn.tris.push(t); pn.sum.add(a); if (isWhite(a)) pn.white++;
+        }
+        panels.forEach((pn) => {
+          const big = pn.tris.length > nt * 0.2;                       // a huge merged panel: fall back to per-triangle
+          const one = pn.white * 2 > pn.tris.length;                   // otherwise: majority vote of its triangles
+          pn.tris.forEach((t) => {
+            let w = one;
+            if (big) { a.fromBufferAttribute(pos, idx[t * 3]); b.fromBufferAttribute(pos, idx[t * 3 + 1]); c.fromBufferAttribute(pos, idx[t * 3 + 2]); w = isWhite(a.add(b).add(c).divideScalar(3).applyMatrix4(o.matrixWorld)); }
+            (w ? white : dark).push(idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]);
+          });
+        });
+        const out = new idx.constructor(idx.length); out.set(white, 0); out.set(dark, white.length);
+        g.setIndex(new THREE.BufferAttribute(out, 1));
+        g.clearGroups(); g.addGroup(0, white.length, 0); g.addGroup(white.length, dark.length, 1);
+        o.material = [paint, o.material];
       });
     },
   };
   function swapMaterial(car, from, to) {
+    if (!from) return;
+    to.side = from.side;                      // some models' panels face inwards and rely on double-sided materials
     car.traverse((o) => { if (o.isMesh) o.material = Array.isArray(o.material) ? o.material.map((m) => (m === from ? to : m)) : o.material === from ? to : o.material; });
   }
   function tune(mats, table) {
     mats.forEach((m) => {
       const f = table[m.name]; if (!f) return;
-      Object.entries(f).forEach(([k, v]) => { if (k === "color") m.color.set(v); else if (k in m) m[k] = v; });
+      Object.entries(f).forEach(([k, v]) => { if (k === "color" || k === "emissive") m[k].set(v); else if (k in m) m[k] = v; });
       m.needsUpdate = true;
     });
   }
@@ -326,6 +391,23 @@ async function main() {
       if (m.transmission) { m.transmission = 0; m.transparent = true; }
       ["map", "normalMap", "metalnessMap", "roughnessMap"].forEach((k) => { if (m[k]) m[k].anisotropy = maxAniso; });
     });
+    // Some exported models store normals pointing the opposite way to their triangle winding, which makes
+    // panels light from the inside (dark, chrome-looking). Flip those normals so lighting matches the surface.
+    car.traverse((o) => {
+      const g = o.isMesh && o.geometry, nrm = g && g.attributes.normal, pos = g && g.attributes.position;
+      if (!nrm) return;
+      const ix = g.index ? g.index.array : null, n = ix ? ix.length : pos.count, step = 3 * Math.max(1, Math.floor(n / 3 / 3000));
+      const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), fn = new THREE.Vector3(), vn = new THREE.Vector3();
+      let agree = 0, disagree = 0;
+      for (let t = 0; t + 2 < n; t += step) {
+        const i0 = ix ? ix[t] : t, i1 = ix ? ix[t + 1] : t + 1, i2 = ix ? ix[t + 2] : t + 2;
+        a.fromBufferAttribute(pos, i0); b.fromBufferAttribute(pos, i1); c.fromBufferAttribute(pos, i2);
+        fn.subVectors(c, b).cross(a.sub(b));
+        vn.fromBufferAttribute(nrm, i0).add(b.fromBufferAttribute(nrm, i1)).add(c.fromBufferAttribute(nrm, i2));
+        fn.dot(vn) >= 0 ? agree++ : disagree++;
+      }
+      if (disagree > agree * 1.5) { for (let i = 0; i < nrm.array.length; i++) nrm.array[i] = -nrm.array[i]; nrm.needsUpdate = true; }
+    });
     STYLES[def.style]?.({ car, mats, paintMat });
     car.traverse((o) => { if (o.isMesh && !meshMats(o).some((m) => m.transparent)) o.castShadow = true; });
 
@@ -346,6 +428,7 @@ async function main() {
       if (ws && wr) d.front = Math.sign(ws.z - wr.z) || 1;
     }
     d.left = d.front;                         // facing +z, the car's left is +x (and vice-versa)
+    AFTER[def.style]?.({ car, d, mats });
 
     const rig = new THREE.Group(); rig.add(car);
     if (def.plate) rig.add(addPlates(car, def.plate, d));
@@ -414,7 +497,7 @@ async function main() {
     camera.aspect = w / h;
     camera.fov = camera.aspect < 0.8 ? 52 : camera.aspect < 1.2 ? 40 : 32;
     camera.updateProjectionMatrix();
-    const S = Math.max(L, H * 2.6);                                 // frame tall cars (SUVs) by height too
+    const S = Math.max(L, H * 3.1);                                 // frame tall cars (SUVs) by height too
     controls.minDistance = S * 0.85; controls.maxDistance = S * 2.4;
     const dist = S * (camera.aspect < 0.8 ? 1.9 : camera.aspect < 1.2 ? 1.55 : 1.22);
     home.set(centre.x + dist * 0.62 * left, H * 1.05, centre.z + dist * 0.78 * front);
@@ -450,7 +533,7 @@ async function main() {
   function showCar(entry) {
     if (current) scene.remove(current.rig, current.extras, ...(current.mirror ? [current.mirror] : []));
     scene.add(entry.rig, entry.extras, ...(entry.mirror ? [entry.mirror] : []));
-    const oldTarget = target.clone(), oldDist = camera.position.distanceTo(controls.target), oldS = Math.max(L, H * 2.6);
+    const oldTarget = target.clone(), oldDist = camera.position.distanceTo(controls.target), oldS = Math.max(L, H * 3.1);
     current = entry; ({ centre, L, W, H, front, left } = entry.d);
     target.set(centre.x, H * (H > 1.6 ? 0.82 : 0.95), centre.z);   // aim above the car so it sits low in frame (headline room)
     controls.target.copy(target);
@@ -458,7 +541,7 @@ async function main() {
     scan.scale.set(W * 1.35, H * 1.5, 1); scan.position.set(centre.x, H * 0.5, centre.z);
     layout();
     if (introDone) {                                               // keep the viewing angle, scale the distance to the new car
-      const off = camera.position.clone().sub(oldTarget).setLength(oldDist * Math.max(L, H * 2.6) / oldS);
+      const off = camera.position.clone().sub(oldTarget).setLength(oldDist * Math.max(L, H * 3.1) / oldS);
       camera.position.copy(target).add(off); controls.update();
     }
     renderer.shadowMap.needsUpdate = true;
