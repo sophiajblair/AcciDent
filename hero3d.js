@@ -250,9 +250,9 @@ async function main() {
         main_tyre: { color: 0x0b0b0b, metalness: 0, roughness: 0.88 },
         design: { color: 0xb9bbbe, metalness: 1, roughness: 0.28 },                                        // silver alloy wheels
         sot_brake: { color: 0x5a5a5a, metalness: 0.8, roughness: 0.45 },                                   // brake discs
-        "glass.001": { color: 0x0b1013, metalness: 0, roughness: 0.04, transparent: true, opacity: 0.62, depthWrite: false },   // tinted glass
+        "glass.001": { color: 0x0b1013, metalness: 0, roughness: 0.03, transparent: true, opacity: 0.68, depthWrite: false, envMapIntensity: 2 },   // tinted glass
         MAIN_LIGHT: { color: 0x161616, metalness: 0.2, roughness: 0.5 },                                   // interior, sills, headlamp housings
-        red_light: { color: 0x7a0000, metalness: 0, roughness: 0.15, emissive: 0x2a0000 },                 // tail lamps
+        red_light: { color: 0x9a0006, metalness: 0, roughness: 0.08, emissive: 0x6a0004 },                 // tail lamps, lit
         MATERIAL: { color: 0x9a9da0, metalness: 1, roughness: 0.15 },                                      // brightwork
       });
     },
@@ -272,43 +272,69 @@ async function main() {
         if (/tyre|tire|rubber/i.test(m.name)) { const b = new THREE.Box3().setFromObject(o); wheels.push({ c: b.getCenter(new THREE.Vector3()), r: b.getSize(new THREE.Vector3()).y / 2 }); }
       });
       if (!paint) return;
+      paint.envMapIntensity = 1.6;                                   // crisp reflections in the gloss white
       const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-      const isWhite = (p) => {
-        const y = p.y / d.H, fromNose = d.L / 2 - (p.z - d.centre.z) * d.front;
-        if (wheels.some((w) => Math.hypot(p.y - w.c.y, p.z - w.c.z) < w.r * 1.42)) return false;   // arch cladding
-        if (y < 0.2) return false;                                                                  // lower bumpers, sills
-        if (fromNose < 1.5) return y < 0.66;                                                       // bonnet + front end
-        return y < 0.6;                                                                             // below the window line
+      const fromNose = (p) => d.L / 2 - (p.z - d.centre.z) * d.front;
+      // 0 = body colour, 1 = gloss black (roof, pillars), 2 = textured black plastic (arch cladding, lower bumpers, sills)
+      const zone = (p) => {
+        const y = p.y / d.H;
+        if (wheels.some((w) => Math.hypot(p.y - w.c.y, p.z - w.c.z) < w.r * 1.42)) return 2;
+        if (y < 0.2) return 2;
+        if (fromNose(p) < 1.5) return y < 0.66 ? 0 : 1;
+        return y < 0.6 ? 0 : 1;
+      };
+      const centroid = (pos, idx, t, o) => {
+        a.fromBufferAttribute(pos, idx[t * 3]); b.fromBufferAttribute(pos, idx[t * 3 + 1]); c.fromBufferAttribute(pos, idx[t * 3 + 2]);
+        return a.add(b).add(c).divideScalar(3).applyMatrix4(o.matrixWorld);
       };
       black.forEach((o) => {
-        const g = o.geometry, pos = g.attributes.position;
+        const g = o.geometry, pos = g.attributes.position, orig = o.material;
         if (!g.index) g.setIndex([...Array(pos.count).keys()]);
-        const idx = g.index.array, white = [], dark = [], nt = idx.length / 3;
-        // group triangles into panels (triangles that share vertices), so each panel gets one colour: clean edges
+        const idx = g.index.array, nt = idx.length / 3, out3 = [[], [], []];
+        // group triangles into panels (triangles that share vertices), so each panel gets one finish: clean edges
         const parent = new Int32Array(pos.count).map((_, i) => i);
         const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
         for (let t = 0; t < idx.length; t += 3) { const r = find(idx[t]); parent[find(idx[t + 1])] = r; parent[find(idx[t + 2])] = find(r); }
         const panels = new Map();
         for (let t = 0; t < nt; t++) {
           const r = find(idx[t * 3]);
-          a.fromBufferAttribute(pos, idx[t * 3]); b.fromBufferAttribute(pos, idx[t * 3 + 1]); c.fromBufferAttribute(pos, idx[t * 3 + 2]);
-          a.add(b).add(c).divideScalar(3).applyMatrix4(o.matrixWorld);
-          if (!panels.has(r)) panels.set(r, { tris: [], sum: new THREE.Vector3(), white: 0 });
-          const pn = panels.get(r); pn.tris.push(t); pn.sum.add(a); if (isWhite(a)) pn.white++;
+          if (!panels.has(r)) panels.set(r, { tris: [], votes: [0, 0, 0] });
+          const pn = panels.get(r); pn.tris.push(t); pn.votes[zone(centroid(pos, idx, t, o))]++;
         }
         panels.forEach((pn) => {
           const big = pn.tris.length > nt * 0.2;                       // a huge merged panel: fall back to per-triangle
-          const one = pn.white * 2 > pn.tris.length;                   // otherwise: majority vote of its triangles
-          pn.tris.forEach((t) => {
-            let w = one;
-            if (big) { a.fromBufferAttribute(pos, idx[t * 3]); b.fromBufferAttribute(pos, idx[t * 3 + 1]); c.fromBufferAttribute(pos, idx[t * 3 + 2]); w = isWhite(a.add(b).add(c).divideScalar(3).applyMatrix4(o.matrixWorld)); }
-            (w ? white : dark).push(idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]);
-          });
+          const win = pn.votes.indexOf(Math.max(...pn.votes));         // otherwise: majority vote of its triangles
+          pn.tris.forEach((t) => out3[big ? zone(centroid(pos, idx, t, o)) : win].push(idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]));
         });
-        const out = new idx.constructor(idx.length); out.set(white, 0); out.set(dark, white.length);
+        const out = new idx.constructor(idx.length); let off = 0;
+        g.clearGroups();
+        out3.forEach((list, k) => { out.set(list, off); g.addGroup(off, list.length, k); off += list.length; });
         g.setIndex(new THREE.BufferAttribute(out, 1));
-        g.clearGroups(); g.addGroup(0, white.length, 0); g.addGroup(white.length, dark.length, 1);
-        o.material = [paint, o.material];
+        const gloss = new THREE.MeshPhysicalMaterial({ name: "roof", color: 0x080808, metalness: 0.1, roughness: 0.22, clearcoat: 1, clearcoatRoughness: 0.03, side: orig.side, envMapIntensity: 1.4 });
+        const trim = new THREE.MeshStandardMaterial({ name: "trim", color: 0x121212, metalness: 0, roughness: 0.78, side: orig.side });
+        o.material = [paint, gloss, trim];
+      });
+
+      // LED headlamps: the model's lamps are flat dark discs, so build the Defender's round lamp on top of each one:
+      // a chrome reflector bowl, a projector lens, the signature glowing DRL rings, and a clear glass cover.
+      // Position measured from this model's lamps: 0.625 m either side of centre, 1.04 m up, 0.155 m radius,
+      // lamp faces 0.25 m behind the front of the grille.
+      const chrome = new THREE.MeshStandardMaterial({ color: 0xc8c8c8, metalness: 1, roughness: 0.12 });
+      const lensMat = new THREE.MeshPhysicalMaterial({ color: 0x0c0d10, metalness: 0.2, roughness: 0.05, clearcoat: 1 });
+      const drl = new THREE.MeshBasicMaterial({ color: 0xf4f8ff, toneMapped: false });
+      const coverMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transparent: true, opacity: 0.12, clearcoat: 1, envMapIntensity: 2, depthWrite: false });
+      const k = d.L / 5.02, r = 0.138 * k;
+      [-1, 1].forEach((side) => {
+        const lamp = new THREE.Group();
+        lamp.position.set(d.centre.x + side * 0.625 * k, 1.04 * k, d.centre.z + d.front * (d.L / 2 - 0.232 * k));   // just proud of the model's lamp faces
+        lamp.rotation.y = (d.front < 0 ? Math.PI : 0) + side * d.front * 0.3;                                     // toe out with the wrap-round nose
+        const bowl = new THREE.Mesh(new THREE.CircleGeometry(r * 0.92, 48), chrome);
+        const lens = new THREE.Mesh(new THREE.SphereGeometry(r * 0.32, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), lensMat); lens.rotation.x = Math.PI / 2; lens.position.z = 0.004;
+        const ringOuter = new THREE.Mesh(new THREE.TorusGeometry(r * 0.8, r * 0.055, 10, 64), drl); ringOuter.position.z = 0.012;
+        const ringInner = new THREE.Mesh(new THREE.TorusGeometry(r * 0.5, r * 0.03, 8, 48), drl); ringInner.position.z = 0.01;
+        const cover = new THREE.Mesh(new THREE.SphereGeometry(r, 32, 12, 0, Math.PI * 2, 0, Math.PI / 5), coverMat); cover.rotation.x = Math.PI / 2; cover.position.z = -r * Math.cos(Math.PI / 5) + 0.006;
+        lamp.add(bowl, lens, ringOuter, ringInner, cover);
+        (d.extraParts ||= []).push(lamp);
       });
     },
   };
@@ -431,6 +457,7 @@ async function main() {
     AFTER[def.style]?.({ car, d, mats });
 
     const rig = new THREE.Group(); rig.add(car);
+    (d.extraParts || []).forEach((p) => rig.add(p));
     if (def.plate) rig.add(addPlates(car, def.plate, d));
     const mirror = REFLECTIONS ? rig.clone(true) : null;   // mirror image under the glossy floor (shares geometry, so cheap on memory)
     if (mirror) { mirror.scale.y = -1; mirror.traverse((o) => { o.castShadow = false; }); }
